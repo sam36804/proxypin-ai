@@ -18,6 +18,7 @@ import 'dart:typed_data';
 
 import 'package:proxypin/network/http/http.dart';
 import 'package:proxypin/network/http/http_headers.dart';
+import 'package:proxypin/network/util/logger.dart';
 
 import '../codec.dart';
 import 'chunked_decoder.dart';
@@ -32,9 +33,15 @@ class Result {
 }
 
 class BodyReader {
+  /// 大 body 回退 raw relay 时保留的预览字节数，避免列表/详情页完全看不到内容。
+  static const int previewLimit = 64 * 1024;
+
   final HttpMessage message;
 
   final BytesBuilder _bodyBuffer = BytesBuilder();
+
+  /// 前 [previewLimit] 字节的副本：即使 body 超限被放弃解析，也能给 UI 一份截断预览。
+  final BytesBuilder _previewBuffer = BytesBuilder();
 
   /// chunked 解码器，仅在 Transfer-Encoding: chunked 时创建；
   /// 内部自行处理 chunk-size 行、chunk 内容尾部 \r\n、chunk-extension、trailer
@@ -69,9 +76,12 @@ class BodyReader {
   }
 
   Result readBody(Uint8List data) {
-    if (_bodyBuffer.length > Codec.maxBodyLength) {
+    // 超过缓冲上限：放弃解析，交给上层 raw relay 透传（客户端仍收到完整 body），
+    // 而不是抛异常把连接打断——大 body 下载/上传不该因为抓包失败。
+    if (_bodyBuffer.length + data.length > Codec.maxBodyLength) {
       _bodyBuffer.clear();
-      throw ParserException('Body length exceeds ${Codec.maxBodyLength}');
+      logger.w("body exceeds ${Codec.maxBodyLength} bytes, fall back to raw relay");
+      return Result(false, supportedParse: false, body: data);
     }
 
     if (message.headers.contentType == 'video/x-flv' || message.headers.contentType.startsWith("text/event-stream")) {
@@ -80,14 +90,8 @@ class BodyReader {
     }
 
     if (closeDelimited) {
-      // 超上限：放弃缓冲，回退 raw relay。上层 ChannelDispatcher 的 buffer
-      // 仍保留完整原始字节（headers + body），可直接透传。
-      if (_bodyBuffer.length + data.length > Codec.maxBodyLength) {
-        _bodyBuffer.clear();
-        return Result(false, supportedParse: false, body: data);
-      }
       if (data.isNotEmpty) {
-        _bodyBuffer.add(data);
+        _appendBody(data);
       }
       // 未结束：body 长度未知，只有上游关闭连接才知道完整内容。
       return Result(false);
@@ -108,6 +112,17 @@ class BodyReader {
     return Result(false);
   }
 
+  void _appendBody(Uint8List data) {
+    _bodyBuffer.add(data);
+    if (_previewBuffer.length < previewLimit) {
+      final room = previewLimit - _previewBuffer.length;
+      _previewBuffer.add(data.length <= room ? data : Uint8List.sublistView(data, 0, room));
+    }
+  }
+
+  /// 已缓冲 body 的前 [previewLimit] 字节，用于大 body 回退 raw relay 时的截断预览。
+  Uint8List? get bodyPreview => _previewBuffer.isEmpty ? null : _previewBuffer.toBytes();
+
   /// 上游连接关闭时调用，产出缓冲中的完整 close-delimited body。
   Result finish() {
     if (!closeDelimited) {
@@ -121,7 +136,7 @@ class BodyReader {
 
   void _readFixedLengthContent(Uint8List data) {
     if (message.contentLength > 0) {
-      _bodyBuffer.add(data);
+      _appendBody(data);
     }
 
     if (message.contentLength == -1 || _bodyBuffer.length >= message.contentLength) {
@@ -137,7 +152,7 @@ class BodyReader {
       throw ParserException(e.message);
     }
     if (payload.isNotEmpty) {
-      _bodyBuffer.add(payload);
+      _appendBody(payload);
     }
     if (_chunkedDecoder!.isDone) {
       _done = true;

@@ -70,12 +70,15 @@ class HttpParse {
           break;
         }
         var header = _splitHeader(line);
-        headers.add(header[0], header[1]);
+        // 畸形头（无冒号/空名）直接丢弃，不能让单行坏数据毁掉整条连接
+        if (header.length == 2 && header[0].isNotEmpty) {
+          headers.add(header[0], header[1]);
+        }
       }
     }
 
     //\r\n \r\n结束
-    return _isLineEnd(data, data.readerIndex - 4) && _isLineEnd(data, data.readerIndex - 2);
+    return data.readerIndex >= 4 && _isLineEnd(data, data.readerIndex - 4) && _isLineEnd(data, data.readerIndex - 2);
   }
 
   //是否行结束
@@ -90,7 +93,10 @@ class HttpParse {
       if (data[i] == HttpConstants.colon) {
         headers.add(String.fromCharCodes(data.sublist(0, i)));
 
-        if (data[i + 1] == HttpConstants.sp) {
+        if (i + 1 >= data.length) {
+          // 冒号结尾（值为空），不能让越界读把连接打断
+          headers.add('');
+        } else if (data[i + 1] == HttpConstants.sp) {
           headers.add(String.fromCharCodes(data.sublist(i + 2)));
         } else {
           headers.add(String.fromCharCodes(data.sublist(i + 1)));

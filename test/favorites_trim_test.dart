@@ -47,7 +47,9 @@ void main() {
     final favorite = Favorite(request, response: response);
 
     for (int i = 0; i < 120; i++) {
-      final frame = _frame(i, fromClient: i.isEven, payloadBytes: 3 * 1024);
+      // 单帧 16KB × 120 ≈ 1.9MB，超过 1MB 的字节上限但未超过帧数上限，
+      // 这样才能真正验证「按字节裁剪」而不是被帧数上限顺带裁掉
+      final frame = _frame(i, fromClient: i.isEven, payloadBytes: 16 * 1024);
       if (i.isEven) {
         request.messages.add(frame);
       } else {

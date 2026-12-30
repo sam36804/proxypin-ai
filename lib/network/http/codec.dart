@@ -73,6 +73,16 @@ abstract interface class CloseDelimitedBodyFinalizer {
   DecoderResult? finishCloseDelimitedBody();
 }
 
+/// 支持在大 body 回退 raw relay 前，导出一条「headers + 截断 body」的抓包快照。
+/// 否则超过缓冲上限的请求/响应在列表里完全没有记录（响应还会一直 pending）。
+abstract interface class InflightMessageProvider {
+  /// 正在解析中的消息（headers 已解析、body 未完成），无在途消息时返回 null。
+  HttpMessage? get inflightMessage;
+
+  /// 已缓冲 body 的前若干字节，用于截断预览。
+  Uint8List? get inflightBodyPreview;
+}
+
 /// 编码
 abstract interface class Encoder<T> {
   List<int> encode(ChannelContext channelContext, T data);
@@ -85,7 +95,8 @@ abstract class Codec<D, E> implements Decoder<D>, Encoder<E> {
 }
 
 /// http编解码
-abstract class HttpCodec<T extends HttpMessage> implements Codec<T, T>, CloseDelimitedBodyFinalizer {
+abstract class HttpCodec<T extends HttpMessage>
+    implements Codec<T, T>, CloseDelimitedBodyFinalizer, InflightMessageProvider {
   final HttpParse _httpParse = HttpParse();
   Http2Codec<T>? _h2Codec;
   State _state = State.readInitial;
@@ -199,6 +210,12 @@ abstract class HttpCodec<T extends HttpMessage> implements Codec<T, T>, CloseDel
     bodyReader = null;
     result = DecoderResult(isDone: false);
   }
+
+  @override
+  HttpMessage? get inflightMessage => _state == State.body ? result.data : null;
+
+  @override
+  Uint8List? get inflightBodyPreview => bodyReader?.bodyPreview;
 
   @override
   bool get awaitingCloseDelimitedBody => _state == State.body && bodyReader?.closeDelimited == true;
@@ -386,7 +403,7 @@ class HttpResponseCodec extends HttpCodec<HttpResponse> {
   }
 }
 
-class HttpServerCodec extends Codec<HttpRequest, HttpResponse> {
+class HttpServerCodec extends Codec<HttpRequest, HttpResponse> implements InflightMessageProvider {
   HttpRequestCodec requestCodec = HttpRequestCodec();
   HttpResponseCodec responseCodec = HttpResponseCodec();
 
@@ -396,12 +413,19 @@ class HttpServerCodec extends Codec<HttpRequest, HttpResponse> {
   }
 
   @override
+  HttpMessage? get inflightMessage => requestCodec.inflightMessage;
+
+  @override
+  Uint8List? get inflightBodyPreview => requestCodec.inflightBodyPreview;
+
+  @override
   List<int> encode(ChannelContext channelContext, HttpResponse data) {
     return responseCodec.encode(channelContext, data);
   }
 }
 
-class HttpClientCodec extends Codec<HttpResponse, HttpRequest> implements CloseDelimitedBodyFinalizer {
+class HttpClientCodec extends Codec<HttpResponse, HttpRequest>
+    implements CloseDelimitedBodyFinalizer, InflightMessageProvider {
   HttpRequestCodec requestCodec = HttpRequestCodec();
   HttpResponseCodec responseCodec = HttpResponseCodec();
 
@@ -409,6 +433,12 @@ class HttpClientCodec extends Codec<HttpResponse, HttpRequest> implements CloseD
   DecoderResult<HttpResponse> decode(ChannelContext channelContext, ByteBuf byteBuf) {
     return responseCodec.decode(channelContext, byteBuf);
   }
+
+  @override
+  HttpMessage? get inflightMessage => responseCodec.inflightMessage;
+
+  @override
+  Uint8List? get inflightBodyPreview => responseCodec.inflightBodyPreview;
 
   @override
   bool get awaitingCloseDelimitedBody => responseCodec.awaitingCloseDelimitedBody;

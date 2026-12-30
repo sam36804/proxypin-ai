@@ -82,6 +82,11 @@ class DomainWidgetState extends State<DomainList> with AutomaticKeepAliveClientM
   //搜索的内容
   SearchModel? searchModel;
   bool changing = false; //是否存在刷新任务
+
+  /// 数据版本号：请求增删时自增，用于缓存搜索结果，避免每次 build 都全量过滤
+  int _revision = 0;
+  int _filteredRevision = -1;
+  SearchModel? _filteredModel;
   //关键词高亮监听
   late VoidCallback highlightListener;
   late MultiSelectListener<String> selectionListener;
@@ -144,13 +149,19 @@ class DomainWidgetState extends State<DomainList> with AutomaticKeepAliveClientM
     // values 是惰性 Iterable，elementAt 每次 O(n)；转成 List 保证按下标取值 O(1)
     var list = containerMap.values.toList();
 
-    //根究搜素文本过滤
+    //根究搜素文本过滤（结果按数据版本缓存，避免高频抓包时每次 build 全量过滤）
     if (searchModel?.isNotEmpty == true) {
-      searchView = searchFilter(searchModel!);
+      if (!identical(_filteredModel, searchModel) || _filteredRevision != _revision) {
+        searchView = searchFilter(searchModel!);
+        _filteredModel = searchModel;
+        _filteredRevision = _revision;
+        selectionController.prune(searchView.values.expand((e) => e.body).map((e) => e.request.requestId).toSet());
+      }
       list = searchView.values.toList();
-      selectionController.prune(list.expand((e) => e.body).map((e) => e.request.requestId).toSet());
     } else {
       searchView.clear();
+      _filteredModel = null;
+      _filteredRevision = -1;
     }
 
     return widget.shrinkWrap
@@ -200,10 +211,11 @@ class DomainWidgetState extends State<DomainList> with AutomaticKeepAliveClientM
     var isNew = domainRequests.body.isEmpty;
 
     domainRequests.addRequest(request.requestId, request, sortDesc);
-    //搜索视图
+    //搜索视图（增量加入，避免整表重算）
     if (searchModel?.isNotEmpty == true && searchModel?.filter(request, null) == true) {
       searchView[host]?.addRequest(request.requestId, request, sortDesc);
     }
+    _revision++;
 
     if (isNew) {
       setState(() {
@@ -253,6 +265,7 @@ class DomainWidgetState extends State<DomainList> with AutomaticKeepAliveClientM
     if (domainRequests == null) {
       return;
     }
+    _revision++;
     setState(() {});
 
     widget.onRemove?.call(domainRequests.body.map((e) => e.request).toList());
@@ -260,7 +273,11 @@ class DomainWidgetState extends State<DomainList> with AutomaticKeepAliveClientM
 
   ///添加响应
   void addResponse(ChannelContext channelContext, HttpResponse response) {
-    String domain = response.request?.hostAndPort?.domain ?? channelContext.host!.domain;
+    // 没有主机信息时无法归到域名列表，直接跳过（此前会因空断言崩溃）
+    String? domain = response.request?.hostAndPort?.domain ?? channelContext.host?.domain;
+    if (domain == null) {
+      return;
+    }
     DomainRequests? domainRequests = containerMap[domain];
     var pathRow = domainRequests?.getRequest(response);
     pathRow?.setResponse(response);
@@ -283,11 +300,13 @@ class DomainWidgetState extends State<DomainList> with AutomaticKeepAliveClientM
       String? host = request.remoteDomain();
       containerMap[host]?._removeRequest(request);
     }
+    _revision++;
   }
 
   ///清理
   void clean() {
     setState(() {
+      _revision++;
       containerMap.clear();
       searchView.clear();
 

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -80,6 +81,13 @@ class NetworkTabController extends StatefulWidget {
   void changeState() {
     var state = key as GlobalKey<NetworkTabState>;
     state.currentState?.changeState();
+  }
+
+  /// 高频帧（WebSocket/SSE）到达时的合并刷新：最多 10 次/秒，
+  /// 避免每一帧都整块重建详情面板导致掉帧。
+  void changeStateThrottled() {
+    var state = key as GlobalKey<NetworkTabState>;
+    state.currentState?.changeStateThrottled();
   }
 
   ///更新当前详情请求的响应，请求在详情页打开期间完成时刷新响应内容
@@ -154,6 +162,8 @@ class NetworkTabState extends State<NetworkTabController> with TickerProviderSta
     }
   }
 
+  Timer? _throttleTimer;
+
   void changeState() {
     final mqtt = widget.request.get()?.protocolVersion == 'MQTT';
     if (mqtt != _mqttTabs) {
@@ -161,6 +171,16 @@ class NetworkTabState extends State<NetworkTabController> with TickerProviderSta
       _configureTabs(mqtt);
     }
     setState(() {});
+  }
+
+  /// 把连续的高频刷新合并成一次 setState（WebSocket/SSE 每帧都会触发）
+  void changeStateThrottled() {
+    if (_throttleTimer != null) return;
+    _throttleTimer = Timer(const Duration(milliseconds: 100), () {
+      _throttleTimer = null;
+      if (!mounted) return;
+      changeState();
+    });
   }
 
   void _configureTabs(bool mqtt) {
@@ -192,6 +212,8 @@ class NetworkTabState extends State<NetworkTabController> with TickerProviderSta
 
   @override
   void dispose() {
+    _throttleTimer?.cancel();
+    _throttleTimer = null;
     _tabController.dispose();
     HardwareKeyboard.instance.removeHandler(onKeyEvent);
     super.dispose();

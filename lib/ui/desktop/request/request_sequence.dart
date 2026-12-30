@@ -82,6 +82,7 @@ class RequestSequenceState extends State<RequestSequence> with AutomaticKeepAliv
     super.initState();
     configuration = widget.proxyServer.configuration;
     view.addAll(widget.container.source);
+    _viewIds.addAll(view.map((request) => request.requestId));
 
     highlightListener = () {
       //回调时机在高亮设置页面dispose之后。所以需要在下一帧刷新，否则会报错
@@ -151,6 +152,7 @@ class RequestSequenceState extends State<RequestSequence> with AutomaticKeepAliv
           remove: (requestWidget) {
             setState(() {
               view.remove(requestWidget.request);
+              _viewIds.remove(requestWidget.request.requestId);
               rowRefreshers.remove(requestWidget.request.requestId);
               widget.onRemove?.call([requestWidget.request]);
             });
@@ -191,9 +193,17 @@ class RequestSequenceState extends State<RequestSequence> with AutomaticKeepAliv
     }
 
     // 始终追加到尾部（时间序），显示顺序由 build 里的倒序映射决定
-    view.add(request);
+    _viewAdd(request);
 
     changeState();
+  }
+
+  /// view 中的 requestId 集合，避免 addResponse 每条响应都线性扫描 view
+  final Set<String> _viewIds = <String>{};
+
+  void _viewAdd(HttpRequest request) {
+    view.add(request);
+    _viewIds.add(request.requestId);
   }
 
   ///添加响应
@@ -205,8 +215,8 @@ class RequestSequenceState extends State<RequestSequence> with AutomaticKeepAliv
 
     //搜索视图
     if (searchModel?.filter(response.request!, response) == true) {
-      if (!view.contains(response.request)) {
-        view.add(response.request!);
+      if (!_viewIds.contains(response.request!.requestId)) {
+        _viewAdd(response.request!);
         changeState();
       }
     }
@@ -220,25 +230,31 @@ class RequestSequenceState extends State<RequestSequence> with AutomaticKeepAliv
     } else {
       view = widget.container.where((it) => searchModel.filter(it, it.response)).toList();
     }
-    rowRefreshers.removeWhere((requestId, _) => !view.any((request) => request.requestId == requestId));
-    selectionController.prune(view.map((request) => request.requestId));
+    _viewIds
+      ..clear()
+      ..addAll(view.map((request) => request.requestId));
+    rowRefreshers.removeWhere((requestId, _) => !_viewIds.contains(requestId));
+    selectionController.prune(_viewIds);
     setState(() {});
   }
 
   void remove(List<HttpRequest> list) {
+    if (list.isEmpty) return;
     setState(() {
-      view.removeWhere((element) => list.contains(element));
-      for (final request in list) {
-        rowRefreshers.remove(request.requestId);
-      }
+      final removing = list.map((request) => request.requestId).toSet();
+      view.removeWhere((element) => removing.contains(element.requestId));
+      _viewIds.removeAll(removing);
+      rowRefreshers.removeWhere((requestId, _) => removing.contains(requestId));
     });
   }
 
   void clean() {
     setState(() {
       view.clear();
+      _viewIds.clear();
       rowRefreshers.clear();
       view.addAll(widget.container.source);
+      _viewIds.addAll(view.map((request) => request.requestId));
     });
   }
 

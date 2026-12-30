@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:proxypin/native/process_info.dart';
+import 'package:proxypin/network/bin/listener.dart';
 import 'package:proxypin/network/channel/channel.dart';
 import 'package:proxypin/network/channel/channel_context.dart';
 import 'package:proxypin/network/handle/relay_handle.dart';
@@ -122,6 +123,8 @@ class ChannelDispatcher extends ChannelHandler<Uint8List> {
       //大body 不解析直接转发
       if (buffer.length > Codec.maxBodyLength && handler is! RelayHandler && handler is! MqttRelayHandler && remoteChannel != null) {
         logger.w("[$channel] forward large body");
+        // 回退 raw relay 前先给抓包侧留一条截断记录，否则大包在列表里不可见
+        _reportInflightMessage(channelContext, channel, channelContext.listener, truncated: true);
         relay(channelContext, channel, remoteChannel);
         return;
       }
@@ -339,6 +342,62 @@ class ChannelDispatcher extends ChannelHandler<Uint8List> {
     }
   }
 
+  /// 大 body 回退 raw relay 时上报「headers + 截断 body」的抓包记录。
+  ///
+  /// 该路径上消息不会再经过拦截器/编码器，客户端仍会收到完整字节，
+  /// 只是抓包侧只能给出前若干字节（BodyReader.previewLimit）的预览。
+  void _reportInflightMessage(ChannelContext channelContext, Channel channel, EventListener? listener,
+      {bool truncated = false}) {
+    final decoder = this.decoder;
+    if (decoder is! InflightMessageProvider) return;
+    final provider = decoder as InflightMessageProvider;
+    final message = provider.inflightMessage;
+    if (message == null) return;
+
+    if (truncated) _attachTruncatedBody(message);
+
+    _fillMessageMeta(channelContext, channel, message, buffer.length);
+
+    if (message is HttpRequest) {
+      message.hostAndPort ??= channelContext.host ?? getHostAndPort(message, ssl: channel.isSsl);
+      channelContext.currentRequest = message;
+      listener?.onRequest(channel, message);
+    } else if (message is HttpResponse) {
+      message.request?.response = message;
+      channelContext.currentRequest?.response = message;
+      listener?.onResponse(channelContext, message);
+    }
+  }
+
+  /// 连接中断时上报不完整的在途消息，让抓包列表能收尾（而不是永久 pending）。
+  void _reportIncompleteInflight(ChannelContext channelContext, Channel channel) {
+    final decoder = this.decoder;
+    if (decoder is! InflightMessageProvider) return;
+    final message = (decoder as InflightMessageProvider).inflightMessage;
+    if (message == null) return;
+
+    message.bodyIncomplete = true;
+    _attachTruncatedBody(message);
+    _fillMessageMeta(channelContext, channel, message, 0);
+
+    if (message is HttpResponse) {
+      message.request?.response = message;
+      channelContext.currentRequest?.response = message;
+      channelContext.listener?.onResponse(channelContext, message);
+      logger.w('[${channel.id}] upstream closed before response body completed: ${message.status.code}');
+    }
+  }
+
+  /// 把解码器缓冲的前若干字节挂到消息上，并标记为截断。
+  void _attachTruncatedBody(HttpMessage message) {
+    final decoder = this.decoder;
+    if (message.body == null && decoder is InflightMessageProvider) {
+      final preview = (decoder as InflightMessageProvider).inflightBodyPreview;
+      if (preview != null && preview.isNotEmpty) message.body = preview;
+    }
+    message.bodyTruncated = true;
+  }
+
   /// 修正 Android VPN 透明代理明文 HTTP 请求的目标端口。
   ///
   /// 客户端把请求当作直连发出时（uri 是路径而非绝对 URI），端口只能从 Host 头解析；
@@ -432,6 +491,12 @@ class ChannelDispatcher extends ChannelHandler<Uint8List> {
   void notSupportedForward(ChannelContext channelContext, Channel channel, DecoderResult decodeResult) {
     Channel? remoteChannel = channelContext.getAttribute(channel.id);
 
+    // 请求 body 不支持解析（超大/flv 等）时同样要给抓包侧留一条记录，
+    // 否则这类请求在列表里完全不出现。
+    if (decodeResult.data is HttpRequest) {
+      _reportInflightMessage(channelContext, channel, channelContext.listener, truncated: true);
+    }
+
     // If this is an SSE response, switch to SSE streaming mode instead of generic relay
     if (decodeResult.data is HttpResponse) {
       var response = decodeResult.data as HttpResponse;
@@ -478,6 +543,8 @@ class ChannelDispatcher extends ChannelHandler<Uint8List> {
       var response = decodeResult.data as HttpResponse;
       logger.w("[$channel] not supported parse ${response.headers.contentType}");
       response.request ??= channelContext.currentRequest;
+      // 非流式（如 flv）走 raw relay 时保留一段截断预览，便于排查
+      _attachTruncatedBody(response);
       channelContext.currentRequest?.response = response;
       channelContext.listener?.onResponse(channelContext, response);
     }
@@ -505,6 +572,12 @@ class ChannelDispatcher extends ChannelHandler<Uint8List> {
         decoder is CloseDelimitedBodyFinalizer &&
         !_finishingCloseDelimitedBody) {
       await _finishCloseDelimitedBody(channelContext, channel);
+    }
+
+    // 上游在 body 传完前断开（Content-Length/chunked 未收齐）：把已收到的部分作为
+    // 不完整响应上报，否则该请求在抓包列表里会永远停在 pending。
+    if (identical(channel, channelContext.serverChannel)) {
+      _reportIncompleteInflight(channelContext, channel);
     }
 
     // 注意：此处不要预先把 channel.isOpen 置为 false。

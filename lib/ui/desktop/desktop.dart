@@ -78,7 +78,8 @@ class _DesktopHomePagePageState extends State<DesktopHomePage> implements EventL
 
   @override
   void onRequest(Channel channel, HttpRequest request) {
-    requestListStateKey.currentState!.add(channel, request);
+    // 抓包事件可能在列表 State 尚未挂载或已销毁时到达（窗口切换、退出），不能中断代理转发
+    requestListStateKey.currentState?.add(channel, request);
 
     if (request.attributes['quickShare'] == true) {
       _selectIndex.value = 0;
@@ -93,14 +94,15 @@ class _DesktopHomePagePageState extends State<DesktopHomePage> implements EventL
 
   @override
   void onResponse(ChannelContext channelContext, HttpResponse response) {
-    requestListStateKey.currentState!.addResponse(channelContext, response);
+    requestListStateKey.currentState?.addResponse(channelContext, response);
     panel.updateResponse(response);
   }
 
   @override
   void onMessage(Channel channel, HttpMessage message, WebSocketFrame frame) {
     if (panel.request.get() == message || panel.response.get() == message) {
-      panel.changeState();
+      // 高频帧合并刷新，避免每帧重建详情面板
+      panel.changeStateThrottled();
     }
   }
 

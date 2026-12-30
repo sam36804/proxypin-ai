@@ -64,6 +64,9 @@ class RequestSequenceState extends State<RequestSequence> with AutomaticKeepAliv
   ///请求id对应的响应刷新回调
   final Map<String, VoidCallback> responseCallbacks = {};
 
+  /// view 中的 requestId 集合：Queue.contains 是 O(n)，每条响应都扫一遍会退化成 O(n²)
+  final Set<String> _viewIds = <String>{};
+
   bool sortDesc = true;
 
   //搜索的内容
@@ -84,6 +87,7 @@ class RequestSequenceState extends State<RequestSequence> with AutomaticKeepAliv
     super.initState();
     sortDesc = widget.sortDesc ?? true;
     view.addAll(widget.container.source.reversed);
+    _viewIds.addAll(view.map((request) => request.requestId));
     selectionListener = MultiSelectListener((items) {
       if (!mounted) {
         return;
@@ -115,7 +119,10 @@ class RequestSequenceState extends State<RequestSequence> with AutomaticKeepAliv
       return _aiFilter.isVisible(it.requestId);
     }).toList();
     view = Queue.of(sortDesc ? list.reversed : list);
-    selectionController.prune(view.map((request) => request.requestId));
+    _viewIds
+      ..clear()
+      ..addAll(view.map((request) => request.requestId));
+    selectionController.prune(_viewIds);
   }
 
   void _clearAiFilter() {
@@ -143,6 +150,7 @@ class RequestSequenceState extends State<RequestSequence> with AutomaticKeepAliv
     } else {
       view.addLast(request);
     }
+    _viewIds.add(request.requestId);
 
     changeState();
   }
@@ -160,8 +168,9 @@ class RequestSequenceState extends State<RequestSequence> with AutomaticKeepAliv
     if (searchModel?.filter(response.request!, response) == true &&
         callback == null &&
         _aiFilter.isVisible(response.request!.requestId)) {
-      if (!view.contains(response.request)) {
+      if (!_viewIds.contains(response.request!.requestId)) {
         view.addFirst(response.request!);
+        _viewIds.add(response.request!.requestId);
         changeState();
       }
     }
@@ -180,14 +189,16 @@ class RequestSequenceState extends State<RequestSequence> with AutomaticKeepAliv
   }
 
   void remove(List<HttpRequest> list) {
-    final removedRequestIds = list.map((request) => request.requestId).toList();
+    if (list.isEmpty) return;
+    final removedRequestIds = list.map((request) => request.requestId).toSet();
     setState(() {
-      view.removeWhere((element) => list.contains(element));
+      view.removeWhere((element) => removedRequestIds.contains(element.requestId));
+      _viewIds.removeAll(removedRequestIds);
       for (final requestId in removedRequestIds) {
         responseCallbacks.remove(requestId);
       }
     });
-    selectionController.prune(view.map((request) => request.requestId));
+    selectionController.prune(_viewIds);
   }
 
   ///过滤（搜索与 AI 过滤共存：清搜索不清除 AI 过滤）

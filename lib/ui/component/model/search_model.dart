@@ -133,26 +133,44 @@ class SearchModel {
   /// 根据 keyword、caseSensitive、isRegExp 构造一个文本匹配函数。
   /// keyword 为空时返回 null，调用方应自行处理（视作不过滤）。
   /// 正则编译失败时返回一个永远不匹配的 matcher，避免输入半截正则时一直抛异常。
+  /// 上次编译的 matcher 及其输入：过滤上万条请求时避免每条都重新编译正则。
+  bool Function(String)? _matcher;
+  String? _matcherKeyword;
+  bool? _matcherCaseSensitive;
+  bool? _matcherRegExp;
+
   bool Function(String) buildMatcher() {
     final pattern = keyword;
     if (pattern == null || pattern.isEmpty) {
       return (_) => true;
     }
 
-    if (isRegExp.value) {
-      try {
-        final regex = RegExp(pattern, caseSensitive: caseSensitive.value);
-        return regex.hasMatch;
-      } catch (_) {
-        return (_) => false;
-      }
+    final sensitive = caseSensitive.value;
+    final regExp = isRegExp.value;
+    final cached = _matcher;
+    if (cached != null && _matcherKeyword == pattern && _matcherCaseSensitive == sensitive && _matcherRegExp == regExp) {
+      return cached;
     }
 
-    if (caseSensitive.value) {
-      return (text) => text.contains(pattern);
+    bool Function(String) matcher;
+    if (regExp) {
+      try {
+        matcher = RegExp(pattern, caseSensitive: sensitive).hasMatch;
+      } catch (_) {
+        matcher = (_) => false;
+      }
+    } else if (sensitive) {
+      matcher = (text) => text.contains(pattern);
+    } else {
+      final lowered = pattern.toLowerCase();
+      matcher = (text) => text.toLowerCase().contains(lowered);
     }
-    final lowered = pattern.toLowerCase();
-    return (text) => text.toLowerCase().contains(lowered);
+
+    _matcher = matcher;
+    _matcherKeyword = pattern;
+    _matcherCaseSensitive = sensitive;
+    _matcherRegExp = regExp;
+    return matcher;
   }
 
   ///是否匹配
@@ -183,8 +201,11 @@ class SearchModel {
       return false;
     }
 
-    // status range
-    if ((statusCodeFrom != null || statusCodeTo != null) && response != null) {
+    // status range：还没有响应的请求无法满足状态码条件，不能算命中
+    if (statusCodeFrom != null || statusCodeTo != null) {
+      if (response == null) {
+        return false;
+      }
       var code = response.status.code;
       if (statusCodeFrom != null && code < statusCodeFrom!) {
         return false;
@@ -194,8 +215,11 @@ class SearchModel {
       }
     }
 
-    // duration range
-    if ((durationFromMs != null || durationToMs != null) && response != null) {
+    // duration range：同上，没有响应就没有耗时
+    if (durationFromMs != null || durationToMs != null) {
+      if (response == null) {
+        return false;
+      }
       var cost = response.responseTime.difference(request.requestTime).inMilliseconds;
       if (durationFromMs != null && cost < durationFromMs!) {
         return false;

@@ -37,6 +37,9 @@ class Har {
       "pageref": "ProxyPin", // 页面标识
       "_id": request.requestId, // 页面标识
       '_app': request.processInfo?.toJson(),
+      // 抓包侧只保留了截断 body（客户端实际收到完整内容）
+      if (request.bodyTruncated || request.response?.bodyTruncated == true) '_bodyTruncated': true,
+      if (request.bodyIncomplete || request.response?.bodyIncomplete == true) '_bodyIncomplete': true,
       "request": {
         "method": request.method.name, // 请求方法
         "url": request.requestUrl, // 请求地址

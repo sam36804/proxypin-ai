@@ -132,14 +132,16 @@ class RequestListState extends State<RequestListWidget> {
 
   ///移除
   void domainListRemove(List<HttpRequest> list) {
-    container.removeWhere((element) => list.contains(element));
+    final removingIds = list.map((request) => request.requestId).toSet();
+    container.removeWhere((element) => removingIds.contains(element.requestId));
     requestSequenceKey.currentState?.remove(list);
     RequestRowState.removeAutoReadByIds(list.map((request) => request.requestId));
   }
 
   ///全部请求删除
   void sequenceRemove(List<HttpRequest> list) {
-    container.removeWhere((element) => list.contains(element));
+    final removingIds = list.map((request) => request.requestId).toSet();
+    container.removeWhere((element) => removingIds.contains(element.requestId));
     domainListKey.currentState?.remove(list);
     RequestRowState.removeAutoReadByIds(list.map((request) => request.requestId));
   }

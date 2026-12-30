@@ -277,7 +277,8 @@ class DesktopRequestListState extends State<DesktopRequestListWidget> with Autom
   }
 
   void remove(List<HttpRequest> list) {
-    container.removeWhere((element) => list.contains(element));
+    final removingIds = list.map((request) => request.requestId).toSet();
+    container.removeWhere((element) => removingIds.contains(element.requestId));
     domainListKey.currentState?.remove(list);
     requestSequenceKey.currentState?.remove(list);
     RequestWidget.removeRowStatesByIds(list.map((request) => request.requestId));
@@ -285,7 +286,8 @@ class DesktopRequestListState extends State<DesktopRequestListWidget> with Autom
 
   ///移除
   void domainListRemove(List<HttpRequest> list) {
-    container.removeWhere((element) => list.contains(element));
+    final removingIds = list.map((request) => request.requestId).toSet();
+    container.removeWhere((element) => removingIds.contains(element.requestId));
     requestSequenceKey.currentState?.remove(list);
     RequestWidget.removeRowStatesByIds(list.map((request) => request.requestId));
     selectionController.prune(container.map((request) => request.requestId));
@@ -293,7 +295,8 @@ class DesktopRequestListState extends State<DesktopRequestListWidget> with Autom
 
   ///全部请求删除
   void sequenceRemove(List<HttpRequest> list) {
-    container.removeWhere((element) => list.contains(element));
+    final removingIds = list.map((request) => request.requestId).toSet();
+    container.removeWhere((element) => removingIds.contains(element.requestId));
     domainListKey.currentState?.remove(list);
     RequestWidget.removeRowStatesByIds(list.map((request) => request.requestId));
     selectionController.prune(container.map((request) => request.requestId));

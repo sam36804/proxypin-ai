@@ -8,6 +8,8 @@ import 'package:proxypin/utils/lang.dart';
 import 'package:proxypin/utils/num.dart';
 
 import '../../l10n/app_localizations.dart';
+import '../../network/util/frame_buffer.dart';
+import '../../network/util/localizations.dart' as app_locale;
 import '../../network/http/http.dart';
 import '../../network/http/websocket.dart';
 import '../../utils/platform.dart';
@@ -21,6 +23,84 @@ String webSocketExportFileName(WebSocketFrame frame) {
   final ext = frame.isBinary ? 'bin' : 'txt';
   final direction = frame.isFromClient ? 'C' : 'S';
   return 'websocket_${direction}_${frame.time.millisecondsSinceEpoch}.$ext';
+}
+
+/// 帧截断提示：长连接帧数/字节数超过实时抓包上限后，最早的帧会被丢弃。
+Widget _truncatedNotice(BuildContext context) {
+  final color = Theme.of(context).colorScheme.tertiary;
+  final text = app_locale.Localizations.isZH
+      ? '帧数超过实时抓包上限，已丢弃最早的帧（最近 ${CapturedFrameBuffer.maxFrames} 帧保留）'
+      : 'Frame limit reached, oldest frames dropped (latest ${CapturedFrameBuffer.maxFrames} kept)';
+  return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 2, 4, 8),
+      child: Row(children: [
+        Icon(Icons.info_outline, size: 13, color: color),
+        const SizedBox(width: 4),
+        Expanded(child: Text(text, style: TextStyle(fontSize: 11, color: color))),
+      ]));
+}
+
+/// 合并 request/response 帧并按时间排序。
+/// 详情面板在抓包高频时会频繁重建，避免每次都复制 + 全量排序：
+/// 两侧列表本身按到达顺序追加，用归并即可，并按（帧数 + 末帧身份）缓存结果。
+class FrameMergeCache {
+  static const int _maxEntries = 8;
+  static final Map<String, _MergeEntry> _entries = {};
+
+  static List<WebSocketFrame> of(HttpRequest request, HttpResponse? response) {
+    final requestFrames = request.messages;
+    final responseFrames = response?.messages ?? const <WebSocketFrame>[];
+    final key = request.requestId;
+    final cached = _entries[key];
+    if (cached != null && cached.matches(requestFrames, responseFrames)) {
+      return cached.frames;
+    }
+    final merged = _merge(requestFrames, responseFrames);
+    _entries.remove(key);
+    _entries[key] = _MergeEntry(requestFrames, responseFrames, merged);
+    if (_entries.length > _maxEntries) {
+      _entries.remove(_entries.keys.first);
+    }
+    return merged;
+  }
+
+  static List<WebSocketFrame> _merge(List<WebSocketFrame> a, List<WebSocketFrame> b) {
+    if (b.isEmpty) return List.of(a);
+    if (a.isEmpty) return List.of(b);
+    final result = <WebSocketFrame>[];
+    var i = 0, j = 0;
+    while (i < a.length && j < b.length) {
+      result.add(a[i].time.compareTo(b[j].time) <= 0 ? a[i++] : b[j++]);
+    }
+    while (i < a.length) {
+      result.add(a[i++]);
+    }
+    while (j < b.length) {
+      result.add(b[j++]);
+    }
+    return result;
+  }
+}
+
+class _MergeEntry {
+  final int requestCount;
+  final int responseCount;
+  final int requestLastId;
+  final int responseLastId;
+  final List<WebSocketFrame> frames;
+
+  _MergeEntry(List<WebSocketFrame> request, List<WebSocketFrame> response, this.frames)
+      : requestCount = request.length,
+        responseCount = response.length,
+        requestLastId = request.isEmpty ? 0 : identityHashCode(request.last),
+        responseLastId = response.isEmpty ? 0 : identityHashCode(response.last);
+
+  bool matches(List<WebSocketFrame> request, List<WebSocketFrame> response) {
+    return requestCount == request.length &&
+        responseCount == response.length &&
+        requestLastId == (request.isEmpty ? 0 : identityHashCode(request.last)) &&
+        responseLastId == (response.isEmpty ? 0 : identityHashCode(response.last));
+  }
 }
 
 ///以聊天对话框样式展示websocket消息
@@ -38,18 +118,19 @@ class Websocket extends StatelessWidget {
     if (request == null) {
       return const SizedBox();
     }
-    List<WebSocketFrame> messages = List.from(request.messages);
     var response = this.response.get();
-    if (response != null) {
-      messages.addAll(response.messages);
-    }
-    messages.sort((a, b) => a.time.compareTo(b.time));
+    List<WebSocketFrame> messages = FrameMergeCache.of(request, response);
+    final truncated = request.messagesTruncated || (response?.messagesTruncated ?? false);
+    final noticeCount = truncated ? 1 : 0;
 
     return ListView.builder(
       padding: const EdgeInsets.only(bottom: 15),
-      itemCount: messages.length,
+      itemCount: messages.length + noticeCount,
       itemBuilder: (context, index) {
-        var message = messages[index];
+        if (truncated && index == 0) {
+          return _truncatedNotice(context);
+        }
+        var message = messages[index - noticeCount];
         var avatar = SelectionContainer.disabled(
             child: CircleAvatar(
                 backgroundColor: message.isFromClient ? Colors.green : Colors.blue,

@@ -30,6 +30,7 @@ import 'package:proxypin/network/components/manager/request_rewrite_manager.dart
 import 'package:proxypin/network/components/manager/rewrite_rule.dart';
 import 'package:proxypin/network/http/content_type.dart';
 import 'package:proxypin/network/http/http.dart';
+import 'package:proxypin/network/util/localizations.dart' as app_locale;
 import 'package:proxypin/network/util/logger.dart';
 import 'package:proxypin/ui/component/json/json_viewer.dart';
 import 'package:proxypin/ui/component/json/theme.dart';
@@ -206,6 +207,8 @@ class HttpBodyState extends State<HttpBodyWidget> {
 
     List<Widget> list = [
       widget.inNewWindow ? const SizedBox() : titleWidget(tabs: tabs),
+      if (widget.httpMessage?.bodyIncomplete == true) _incompleteHint(context),
+      if (widget.httpMessage?.bodyTruncated == true) _truncatedHint(context),
       const SizedBox(height: 3),
       Padding(
           padding: const EdgeInsets.symmetric(vertical: 4),
@@ -258,6 +261,47 @@ class HttpBodyState extends State<HttpBodyWidget> {
           body: Padding(padding: const EdgeInsets.symmetric(horizontal: 14), child: tabController));
     }
     return tabController;
+  }
+
+  /// 对端在 body 传完前断开连接时的提示条
+  Widget _incompleteHint(BuildContext context) {
+    final color = Theme.of(context).colorScheme.error;
+    final text = app_locale.Localizations.isZH
+        ? '连接在 body 传输完成前关闭，以下是已接收到的部分内容'
+        : 'Connection closed before the body completed; showing the bytes received so far';
+    return Padding(
+        padding: const EdgeInsets.only(top: 2),
+        child: Row(children: [
+          Icon(Icons.warning_amber_rounded, size: 13, color: color),
+          const SizedBox(width: 4),
+          Expanded(
+              child: Text(text,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11, color: color, height: 1.2))),
+        ]));
+  }
+
+  /// 大 body 只抓取了前若干字节（客户端实际收到完整内容）时的提示条
+  Widget _truncatedHint(BuildContext context) {
+    final theme = Theme.of(context);
+    final color = theme.colorScheme.tertiary;
+    final size = widget.httpMessage?.body?.length ?? 0;
+    final text = app_locale.Localizations.isZH
+        ? 'body 超过抓包缓冲上限，仅展示前 ${(size / 1024).toStringAsFixed(0)}KB（实际转发内容完整）'
+        : 'Body exceeds the capture buffer, showing first ${(size / 1024).toStringAsFixed(0)}KB '
+            '(the full payload was still forwarded)';
+    return Padding(
+        padding: const EdgeInsets.only(top: 2),
+        child: Row(children: [
+          Icon(Icons.info_outline, size: 13, color: color),
+          const SizedBox(width: 4),
+          Expanded(
+              child: Text(text,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11, color: color, height: 1.2))),
+        ]));
   }
 
   void hideSearchOverlay() {

@@ -7,6 +7,7 @@ import 'package:proxypin/network/http/http.dart';
 import 'package:proxypin/network/http/parse/chunked_decoder.dart';
 import 'package:proxypin/network/http/sse.dart';
 import 'package:proxypin/network/http/websocket.dart';
+import 'package:proxypin/network/util/frame_buffer.dart';
 import 'package:proxypin/network/util/logger.dart';
 
 /// SSE (text/event-stream) handler: forwards raw bytes and emits parsed message frames.
@@ -27,6 +28,9 @@ class SseChannelHandler extends ChannelHandler<Uint8List> {
 
   final Channel proxyChannel;
   final HttpMessage message; // HttpResponse on server->client, HttpRequest on client->server
+
+  /// 长连接帧有界缓冲，避免内存随连接时长无限增长
+  late final CapturedFrameBuffer _frames = CapturedFrameBuffer(message);
 
   /// h1 -> h2 协议转换：事件流剥掉 chunk 分帧后包成 h2 DATA 帧写回客户端，
   /// 而不是原文转发 h1 字节。转换前言已通告大窗口，无需逐帧流控。
@@ -138,7 +142,7 @@ class SseChannelHandler extends ChannelHandler<Uint8List> {
   void _publish(ChannelContext channelContext, Channel channel, List<WebSocketFrame> frames) {
     for (final WebSocketFrame frame in frames) {
       frame.isFromClient = message is HttpRequest;
-      message.messages.add(frame);
+      _frames.add(frame);
       channelContext.listener?.onMessage(channel, message, frame);
       logger.d(
           "[${channelContext.clientChannel?.id}] sse channelRead ${frame.payloadLength} ${frame.payloadDataAsString}");

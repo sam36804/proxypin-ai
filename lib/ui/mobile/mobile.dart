@@ -102,7 +102,8 @@ class MobileHomeState extends State<MobileHomePage> implements EventListener, Li
 
   @override
   void onRequest(Channel channel, HttpRequest request) {
-    MobileApp.requestStateKey.currentState!.add(channel, request);
+    // 列表 State 可能尚未挂载或已销毁，抓包事件不能因此中断
+    MobileApp.requestStateKey.currentState?.add(channel, request);
     PictureInPicture.addData(request.requestUrl);
 
     //监控内存 到达阈值清理
@@ -113,7 +114,7 @@ class MobileHomeState extends State<MobileHomePage> implements EventListener, Li
 
   @override
   void onResponse(ChannelContext channelContext, HttpResponse response) {
-    MobileApp.requestStateKey.currentState!.addResponse(channelContext, response);
+    MobileApp.requestStateKey.currentState?.addResponse(channelContext, response);
     if (response.request != null) CaptureHistoryStore.instance.record(response.request!);
     NetworkTabController.current?.updateResponse(response);
   }
@@ -122,7 +123,8 @@ class MobileHomeState extends State<MobileHomePage> implements EventListener, Li
   void onMessage(Channel channel, HttpMessage message, WebSocketFrame frame) {
     var panel = NetworkTabController.current;
     if (panel?.request.get() == message || panel?.response.get() == message) {
-      panel?.changeState();
+      // 高频帧合并刷新，避免每帧重建详情面板
+      panel?.changeStateThrottled();
     }
   }
 

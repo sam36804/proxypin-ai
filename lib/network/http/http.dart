@@ -69,7 +69,13 @@ abstract class HttpMessage {
   int? packageSize;
 
   List<int>? _body;
-  String? _bodyString;
+
+  /// 已解码 body 字符串缓存：键包含 charset 与内容编码，避免同一 body 被重复解压/解码。
+  /// 详情页/搜索/导出都会反复读取同一个 body，重复 gzip+utf8 解码是主要卡顿来源。
+  /// 只缓存 [bodyStringCacheLimit] 以内的 body：更大的 body 缓存起来会让常驻内存翻倍。
+  static const int bodyStringCacheLimit = 512 * 1024;
+
+  final Map<String, String> _bodyStringCache = {};
 
   String? remoteHost;
   int? remotePort;
@@ -84,6 +90,17 @@ abstract class HttpMessage {
   /// 内部转发标记：本次只编码 trailing HEADERS，不重发初始头和 body。
   /// 用于已经以 [streamingBody] 发出初始 HEADERS 的请求。
   bool encodeTrailersOnly = false;
+
+  /// body 超过抓包内存上限，只保留了前若干字节用于展示；客户端/服务端实际
+  /// 收到的是完整内容（抓包链路已回退为 raw relay）。
+  bool bodyTruncated = false;
+
+  /// WebSocket/SSE 长连接的帧超过实时抓包上限，最早的帧已被丢弃。
+  bool messagesTruncated = false;
+
+  /// 对端在 body 传输完成前关闭连接（Content-Length/chunked 未收齐），
+  /// 上报的 body 只是已收到的部分，客户端实际拿到的是残缺数据。
+  bool bodyIncomplete = false;
 
   HttpMessage(this.protocolVersion);
 
@@ -110,7 +127,7 @@ abstract class HttpMessage {
 
   set body(List<int>? body) {
     _body = body;
-    _bodyString = null;
+    _bodyStringCache.clear();
   }
 
   ///获取消息体编码
@@ -137,11 +154,14 @@ abstract class HttpMessage {
       return "";
     }
 
-    if (_bodyString != null) {
-      return _bodyString!;
+    charset ??= this.charset;
+    final cacheKey = '$charset|${headers.contentEncoding}|${headers.contentType}';
+    final cached = _bodyStringCache[cacheKey];
+    if (cached != null) {
+      return cached;
     }
 
-    charset ??= this.charset;
+    String result;
     try {
       List<int> rawBody = body!;
 
@@ -154,13 +174,17 @@ abstract class HttpMessage {
       }
 
       if (charset == 'utf-8' || charset == 'utf8') {
-        return utf8.decode(rawBody);
+        result = utf8.decode(rawBody);
+      } else {
+        result = String.fromCharCodes(rawBody);
       }
-
-      return String.fromCharCodes(rawBody);
     } catch (e) {
-      return String.fromCharCodes(body!);
+      result = String.fromCharCodes(body!);
     }
+    if (body!.length <= bodyStringCacheLimit) {
+      _bodyStringCache[cacheKey] = result;
+    }
+    return result;
   }
 
   Future<String> decodeBodyString() async {
@@ -168,22 +192,22 @@ abstract class HttpMessage {
       return "";
     }
 
-    if (_bodyString != null) {
-      return _bodyString!;
+    final effectiveCharset = charset ?? 'utf-8';
+    final cacheKey = '$effectiveCharset|${headers.contentEncoding}|${headers.contentType}';
+    final cached = _bodyStringCache[cacheKey];
+    if (cached != null) {
+      return cached;
     }
 
-    List<int> rawBody = body!;
     if (headers.contentEncoding == 'zstd') {
-      rawBody = await zstdDecode(body!) ?? [];
-      if (charset == 'utf-8' || charset == 'utf8') {
-        _bodyString = utf8.decode(rawBody);
-      } else {
-        _bodyString = String.fromCharCodes(rawBody);
-      }
-      return _bodyString!;
+      final rawBody = await zstdDecode(body!) ?? [];
+      final decoded =
+          effectiveCharset == 'utf-8' || effectiveCharset == 'utf8' ? utf8.decode(rawBody) : String.fromCharCodes(rawBody);
+      _bodyStringCache[cacheKey] = decoded;
+      return decoded;
     }
 
-    return getBodyString();
+    return getBodyString(charset: effectiveCharset);
   }
 
   Future<List<int>?> decodeBodyBytes() async {

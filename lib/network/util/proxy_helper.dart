@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -194,18 +195,18 @@ class ProxyHelper {
         scheme: HostAndPort.httpScheme, channel.remoteSocketAddress.host, channel.remoteSocketAddress.port);
     String message = error.toString();
     HttpStatus status = HttpStatus(-1, message);
-    if (error is HandshakeException) {
-      status = HttpStatus(
-          -2,
-          Localizations.isZH
-              ? 'SSL handshake failed, 请检查证书安装是否正确'
-              : 'SSL handshake failed, please check the certificate');
+    if (error is HandshakeException || error is TlsException) {
+      status = HttpStatus(-2, _sslErrorMessage(error));
     } else if (error is ParserException) {
       status = HttpStatus(-3, error.message);
     } else if (error is SocketException) {
-      status = HttpStatus(-4, error.message);
+      status = HttpStatus(-4, _socketErrorMessage(error));
+    } else if (error is TimeoutException) {
+      status = HttpStatus(-5, _timeoutMessage(hostAndPort));
     } else if (error is SignalException) {
       status.reason(Localizations.isZH ? '执行脚本异常' : 'Execute script exception');
+    } else if (error is HttpException) {
+      status = HttpStatus(-6, error.message);
     }
 
     request ??= HttpRequest(HttpMethod.connect, hostAndPort.domain)
@@ -231,6 +232,40 @@ class ProxyHelper {
 
     listener?.onRequest(channel, request);
     listener?.onResponse(channelContext, request.response!);
+  }
+
+  /// TLS 握手/证书错误：给出可操作的排查提示，而不是只抛原始异常文本。
+  /// 常见成因：客户端未信任 ProxyPin CA、目标站点做证书校验（pinning）、
+  /// 上游只支持 TLS1.3/特定加密套件、或本机时间不正确。
+  static String _sslErrorMessage(error) {
+    final zh = Localizations.isZH;
+    final detail = error is HandshakeException ? (error.message.isEmpty ? error.osError?.message : error.message) : error.toString();
+    if (zh) {
+      return 'SSL 握手失败：请确认已安装并信任 ProxyPin CA 证书，目标应用未开启证书校验(pinning)，'
+          '且设备时间正确。$detail';
+    }
+    return 'SSL handshake failed: make sure the ProxyPin CA is installed and trusted, '
+        'the target app does not pin certificates, and the device clock is correct. $detail';
+  }
+
+  static String _socketErrorMessage(SocketException error) {
+    final zh = Localizations.isZH;
+    final detail = error.osError?.message ?? error.message;
+    final hint = switch (error.osError?.errorCode) {
+      111 || 61 || 10061 => zh ? '（连接被拒绝，目标端口未监听）' : ' (connection refused, nothing listening on the port)',
+      110 || 60 || 10060 => zh ? '（连接超时，目标不可达）' : ' (connect timeout, host unreachable)',
+      104 || 54 || 10054 => zh ? '（连接被重置，可能是目标或中间设备主动断开）' : ' (connection reset by peer)',
+      8 || 2002 || 11001 => zh ? '（域名解析失败）' : ' (DNS resolution failed)',
+      _ => '',
+    };
+    return '$detail$hint';
+  }
+
+  static String _timeoutMessage(HostAndPort hostAndPort) {
+    final zh = Localizations.isZH;
+    return zh
+        ? '请求超时：${hostAndPort.domain} 在限定时间内没有响应'
+        : 'Request timeout: ${hostAndPort.domain} did not respond in time';
   }
 }
 

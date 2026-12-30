@@ -4,6 +4,7 @@ import 'package:proxypin/network/channel/channel.dart';
 import 'package:proxypin/network/channel/channel_context.dart';
 import 'package:proxypin/network/http/http.dart';
 import 'package:proxypin/network/http/websocket.dart';
+import 'package:proxypin/network/util/frame_buffer.dart';
 import 'package:proxypin/network/util/logger.dart';
 
 /// websocket处理器
@@ -12,6 +13,9 @@ class WebSocketChannelHandler extends ChannelHandler<Uint8List> {
 
   final Channel proxyChannel;
   final HttpMessage message;
+
+  /// 长连接帧有界缓冲，避免内存随连接时长无限增长
+  late final CapturedFrameBuffer _frames = CapturedFrameBuffer(message);
 
   WebSocketChannelHandler(this.proxyChannel, this.message);
 
@@ -37,7 +41,7 @@ class WebSocketChannelHandler extends ChannelHandler<Uint8List> {
       }
       frame.isFromClient = message is HttpRequest;
 
-      message.messages.add(frame);
+      _frames.add(frame);
       channelContext.listener?.onMessage(channel, message, frame);
       logger.d(
           "[${channelContext.clientChannel?.id}] websocket channelRead ${frame.payloadLength} ${frame.fin} ${frame.payloadDataAsString}");
